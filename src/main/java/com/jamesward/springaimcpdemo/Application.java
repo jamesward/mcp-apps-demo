@@ -1,6 +1,8 @@
 package com.jamesward.springaimcpdemo;
 
 import gg.jte.generated.precompiled.StaticTemplates;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.ai.mcp.annotation.McpResource;
 import org.springframework.ai.mcp.annotation.McpTool;
 import org.springframework.ai.mcp.annotation.McpToolParam;
@@ -17,6 +19,7 @@ import java.nio.charset.Charset;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Supplier;
 
 @SpringBootApplication
 public class Application {
@@ -27,6 +30,8 @@ public class Application {
 
 @Component
 class EC2App {
+
+    private static final Logger logger = LoggerFactory.getLogger(EC2App.class);
 
     private final StaticTemplates staticTemplates = new StaticTemplates();
 
@@ -45,7 +50,17 @@ class EC2App {
             mimeType = "text/html;profile=mcp-app"
     )
     public String getEC2InstancesResource() {
-        return staticTemplates.ec2Instances(appExtJs).render();
+        return logged("getEC2InstancesResource", () -> staticTemplates.ec2Instances(appExtJs).render());
+    }
+
+    // Spring AI answers the exception of a tool or a resource to the client without logging it
+    private static <T> T logged(String name, Supplier<T> block) {
+        try {
+            return block.get();
+        } catch (RuntimeException e) {
+            logger.error("{} failed", name, e);
+            throw e;
+        }
     }
 
     @McpTool(
@@ -72,14 +87,16 @@ class EC2App {
                     description = "Availability Zone, e.g. us-east-1a.")
             String availabilityZone) {
 
-        String trimmedName = name == null ? "" : name.trim();
-        if (trimmedName.isEmpty()) {
-            return "Name is required.";
-        }
-        String type = instanceType == null || instanceType.isBlank() ? "t3.medium" : instanceType.trim();
-        String az = availabilityZone == null || availabilityZone.isBlank() ? "us-east-1a" : availabilityZone.trim();
-        return "Launched a new " + type + " instance in " + az
-                + " with name \"" + trimmedName + "\". Current state: pending.";
+        return logged("createEC2Instance", () -> {
+            String trimmedName = name == null ? "" : name.trim();
+            if (trimmedName.isEmpty()) {
+                return "Name is required.";
+            }
+            String type = instanceType == null || instanceType.isBlank() ? "t3.medium" : instanceType.trim();
+            String az = availabilityZone == null || availabilityZone.isBlank() ? "us-east-1a" : availabilityZone.trim();
+            return "Launched a new " + type + " instance in " + az
+                    + " with name \"" + trimmedName + "\". Current state: pending.";
+        });
     }
 
     @McpTool(
@@ -94,22 +111,24 @@ class EC2App {
                     description = "List of EC2 instance IDs to apply the action to (e.g. i-0a1b2c3d4e5f60011).")
             List<String> instanceIds) {
 
-        String normalized = action == null ? "" : action.trim().toLowerCase();
-        if (!List.of("start", "stop", "reboot", "terminate").contains(normalized)) {
-            return "Unsupported action '" + action + "'. Expected: start, stop, reboot, terminate.";
-        }
-        if (instanceIds == null || instanceIds.isEmpty()) {
-            return "No instanceIds provided.";
-        }
+        return logged("ec2Action", () -> {
+            String normalized = action == null ? "" : action.trim().toLowerCase();
+            if (!List.of("start", "stop", "reboot", "terminate").contains(normalized)) {
+                return "Unsupported action '" + action + "'. Expected: start, stop, reboot, terminate.";
+            }
+            if (instanceIds == null || instanceIds.isEmpty()) {
+                return "No instanceIds provided.";
+            }
 
-        String verb = switch (normalized) {
-            case "start" -> "Starting";
-            case "stop" -> "Stopping";
-            case "reboot" -> "Rebooting";
-            case "terminate" -> "Terminating";
-            default -> "Acting on";
-        };
-        return verb + " " + instanceIds.size() + " instance(s): " + String.join(", ", instanceIds) + ".";
+            String verb = switch (normalized) {
+                case "start" -> "Starting";
+                case "stop" -> "Stopping";
+                case "reboot" -> "Rebooting";
+                case "terminate" -> "Terminating";
+                default -> "Acting on";
+            };
+            return verb + " " + instanceIds.size() + " instance(s): " + String.join(", ", instanceIds) + ".";
+        });
     }
 
     public static final class EC2MetaProvider implements MetaProvider {
